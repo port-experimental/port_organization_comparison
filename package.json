@@ -6,7 +6,10 @@
   "scripts": {
     "dev": "node src/index.cjs && vite",
     "build": "node src/index.cjs && vite build",
-    "preview": "node src/index.cjs && vite preview"
+    "preview": "node src/index.cjs && vite preview",
+    "update-automation-run-urls": "node src/updateAutomationRunUrl.cjs",
+    "update-user-notifications": "node src/updateUserNotifications.cjs",
+    "validate-pages": "node src/validatePages.cjs"
   },
   "keywords": [],
   "author": "",
@@ -17,7 +20,8 @@
     "react-bootstrap": "~2.10.9",
     "react-diff-viewer-continued": "~3.4.0",
     "react-dom": "18.3.1",
-    "react-router": "~7.5.0"
+    "react-router": "~7.5.0",
+    "win-ca": "^3.5.1"
   },
   "devDependencies": {
     "@types/react": "~18.3.1",

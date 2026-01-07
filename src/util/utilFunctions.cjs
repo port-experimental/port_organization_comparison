@@ -1,50 +1,109 @@
 const fs = require("fs");
+const { shouldExcludeKey } = require("../config/keysToExclude.cjs");
 
-function deepSortObject(obj) {
+function deepSortObject(obj, keysToExclude = [], itemType) {
   if (Array.isArray(obj)) {
-    return obj
-      .map(deepSortObject)
-      .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    const sortedArray = obj.map((item) =>
+      deepSortObject(item, keysToExclude, itemType)
+    );
+
+    // Use sortArrayOfItems if all items are objects with "identifier"
+    if (
+      sortedArray.every(
+        (item) =>
+          item &&
+          typeof item === "object" &&
+          !Array.isArray(item) &&
+          "identifier" in item
+      )
+    ) {
+      return sortArrayOfItems(sortedArray, keysToExclude, itemType);
+    }
+
+    // Sort arrays of primitives
+    if (
+      sortedArray.every(
+        (item) =>
+          item === null || ["string", "number", "boolean"].includes(typeof item)
+      )
+    ) {
+      return sortedArray.sort((a, b) => {
+        if (typeof a === "string" && typeof b === "string") {
+          return a.localeCompare(b);
+        }
+        return a < b ? -1 : a > b ? 1 : 0;
+      });
+    }
+
+    return sortedArray;
   } else if (obj && typeof obj === "object") {
-    return Object.keys(obj)
-      .sort((a, b) => a.localeCompare(b))
-      .reduce((sortedObj, key) => {
-        sortedObj[key] = deepSortObject(obj[key]);
-        return sortedObj;
-      }, {});
+    const sortedObj = {};
+    for (const key of Object.keys(obj).sort((a, b) => a.localeCompare(b))) {
+      sortedObj[key] = deepSortObject(obj[key], keysToExclude, itemType);
+    }
+    return sortedObj;
   }
+
   return obj;
 }
+
 async function listFiles(directory) {
   const files = await fs.promises.readdir(directory, { withFileTypes: true });
   return files
-    .filter((file) => file.isFile() && file.name.endsWith(".cjs"))
+    .filter((file) => file.isFile() && file.name.endsWith(".json"))
     .map((file) => file.name);
 }
 
-function sortArrayOfItems(items, keysToExclude) {
+function sortArrayOfItems(items, keysToExclude, itemType) {
   const sortedItems = items.sort((a, b) =>
     a.identifier.localeCompare(b.identifier)
   );
   return sortedItems.map((sortedItem) => {
     const filteredItem = removeKeysRecursively(
-      deepSortObject(sortedItem),
-      keysToExclude
+      deepSortObject(sortedItem, keysToExclude, itemType),
+      keysToExclude,
+      itemType
     );
     return filteredItem;
   });
 }
 
-function removeKeysRecursively(obj, keysToExclude) {
+function removeKeysRecursively(obj, keysToExclude, itemType) {
   if (Array.isArray(obj)) {
-    return obj.map((item) => removeKeysRecursively(item, keysToExclude));
+    const cleanedArray = obj
+      .map((item) => removeKeysRecursively(item, keysToExclude, itemType))
+      .filter((item) => {
+        // Remove empty arrays and empty objects
+        if (Array.isArray(item)) return item.length > 0;
+        if (item && typeof item === "object")
+          return Object.keys(item).length > 0;
+        return true;
+      });
+    return cleanedArray;
   } else if (obj && typeof obj === "object") {
-    return Object.entries(obj).reduce((acc, [key, value]) => {
-      if (!keysToExclude.includes(key)) {
-        acc[key] = removeKeysRecursively(value, keysToExclude);
+    const cleanedObj = Object.entries(obj).reduce((acc, [key, value]) => {
+      // Use shouldExcludeKey to check if this key should be excluded for this itemType
+      if (!shouldExcludeKey(key, itemType)) {
+        const cleanedValue = removeKeysRecursively(
+          value,
+          keysToExclude,
+          itemType
+        );
+        const isEmptyArray =
+          Array.isArray(cleanedValue) && cleanedValue.length === 0;
+        const isEmptyObject =
+          cleanedValue &&
+          typeof cleanedValue === "object" &&
+          !Array.isArray(cleanedValue) &&
+          Object.keys(cleanedValue).length === 0;
+
+        if (!isEmptyArray && !isEmptyObject) {
+          acc[key] = cleanedValue;
+        }
       }
       return acc;
     }, {});
+    return cleanedObj;
   }
   return obj;
 }
