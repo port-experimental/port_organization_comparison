@@ -1,5 +1,6 @@
 require("win-ca"); // Automatically injects Windows root CAs into Node.js
 const axios = require("axios");
+const axiosInstance = axios.create({ timeout: 60000 }); // 60 s; prevents hanging if API is unresponsive
 const fs = require("node:fs");
 const path = require("node:path");
 const { listFiles, sortArrayOfItems } = require("./util/utilFunctions.cjs");
@@ -107,7 +108,7 @@ async function fetchAccessToken(envName) {
       }),
     };
 
-    const response = await axios.request(accessTokenConfig);
+    const response = await axiosInstance.request(accessTokenConfig);
 
     if (!response.data?.accessToken) {
       throw new Error("Invalid response from access token API");
@@ -131,7 +132,7 @@ async function fetchAccessToken(envName) {
  */
 async function makeApiRequest(config) {
   try {
-    const response = await axios.request(config);
+    const response = await axiosInstance.request(config);
     return response.data;
   } catch (error) {
     const status = error.response?.status || "unknown";
@@ -204,7 +205,10 @@ async function fetchData(envName) {
           const typeResponseData = await makeApiRequest(apiConfig);
 
           if (!typeResponseData?.[variable]) {
-            throw new Error("Incorrect response array variable name specified");
+            const availableKeys = Object.keys(typeResponseData ?? {}).join(", ") || "(empty response)";
+            throw new Error(
+              `Variable "${variable}" not found in API response. Actual top-level keys: [${availableKeys}]. Update the 'variable' field in dataTypes.cjs for endpoint "${endpoint}".`
+            );
           }
 
           // Some items have permissions that we need to fetch
@@ -300,27 +304,6 @@ async function prepareOutputDirectory() {
     await fs.promises.mkdir(outputDir, { recursive: true });
     logToFileAndConsole("Output directory cleared and recreated.");
 
-    // validate pages by spawning validatePages.cjs
-    await new Promise((resolve, reject) => {
-      const validateProcess = spawn("node", ["src/validatePages.cjs"]);
-
-      validateProcess.stdout.on("data", (data) => {
-        logToFileAndConsole(`validatePages.cjs: ${data}`);
-      });
-
-      validateProcess.stderr.on("data", (data) => {
-        logToFileAndConsole(`validatePages.cjs error: ${data}`, true);
-      });
-
-      validateProcess.on("close", (code) => {
-        if (code === 0) {
-          resolve();
-        } else {
-          reject(new Error(`validatePages.cjs exited with code ${code}`));
-        }
-      });
-    });
-
     return true;
   } catch (error) {
     logToFileAndConsole(
@@ -350,8 +333,10 @@ async function prepareOutputDirectory() {
       await fs.promises.rm(configTsFilePath, { force: true });
     }
 
-    // Get all environment configs
-    const importedConfigs = await loadEnvironmentConfigs(envsDir);
+    // Get all environment configs, sorted by envSortOrder (ascending; omitted = last)
+    const importedConfigs = (await loadEnvironmentConfigs(envsDir)).sort(
+      (a, b) => (a.envSortOrder ?? Infinity) - (b.envSortOrder ?? Infinity)
+    );
     const environments = importedConfigs.map((config) => config.envName);
 
     // Process all environments in parallel and collect results
@@ -398,39 +383,75 @@ async function prepareOutputDirectory() {
 
     // Build configs file content sequentially after all data is fetched
     let fileContents = "";
-    const exportables = [];
+    const allEnvEntries = [];
+    const envNamesList = [];
+    const displayNameEntries = [];
 
     for (const result of envResults) {
       if (result.success) {
         const env = result.env;
+        const envConfig = importedConfigs.find((c) => c.envName === env);
+        const displayName = envConfig?.displayName ?? env;
 
         // Add imports for this environment
         for (const type of TYPES_OF_DATA) {
           fileContents += `import ${env}${type.displayName} from "../output/${env}/${type.displayName}.json";\n`;
         }
+        fileContents += "\n";
 
-        // Add config object
-        fileContents += `\nconst ${env}Config = {\n`;
-        for (const type of TYPES_OF_DATA) {
-          fileContents += `\t${env}${type.displayName},\n`;
-        }
-        fileContents += `};\n\n`;
-
-        exportables.push(`${env}Config`);
+        allEnvEntries.push(
+          `  ${env}: { ${TYPES_OF_DATA.map((t) => `${t.displayName}: ${env}${t.displayName}`).join(", ")} }`
+        );
+        envNamesList.push(`"${env}"`);
+        displayNameEntries.push(`  ${env}: "${displayName}"`);
       }
     }
 
+    // Write the three named exports
+    fileContents += `export const allEnvConfigs: Record<string, Record<string, unknown[]>> = {\n`;
+    fileContents += allEnvEntries.join(",\n") + "\n};\n\n";
+    fileContents += `export const envNames: string[] = [${envNamesList.join(", ")}];\n\n`;
+    fileContents += `export const displayNames: Record<string, string> = {\n`;
+    fileContents += displayNameEntries.join(",\n") + "\n};\n";
+
     // Write the config file using streams
-    fileContents += `export { ${exportables.join(", ")} };\n`;
     await writeToFileStream(configTsFilePath, fileContents);
+
+    // Validate pages after all data has been written
+    await new Promise((resolve, reject) => {
+      const validateProcess = spawn("node", ["src/validatePages.cjs"]);
+
+      // Kill the subprocess if it doesn't finish within 60 s so index.cjs can still exit
+      const spawnTimeout = setTimeout(() => {
+        validateProcess.kill();
+        reject(new Error("validatePages.cjs timed out after 60 s"));
+      }, 60000);
+
+      validateProcess.stdout.on("data", (data) => {
+        logToFileAndConsole(`validatePages.cjs: ${data}`);
+      });
+
+      validateProcess.stderr.on("data", (data) => {
+        logToFileAndConsole(`validatePages.cjs error: ${data}`, true);
+      });
+
+      validateProcess.on("close", (code) => {
+        clearTimeout(spawnTimeout);
+        if (code === 0) {
+          resolve();
+        } else {
+          reject(new Error(`validatePages.cjs exited with code ${code}`));
+        }
+      });
+    });
 
     logToFileAndConsole("Process completed successfully.");
   } catch (error) {
     logToFileAndConsole(`Unhandled error: ${error.message}`, true);
   } finally {
-    // Ensure log stream is closed
+    // Ensure log stream is closed and fully flushed before the process exits
     if (logStream) {
-      logStream.end();
+      await new Promise((resolve) => logStream.end(resolve));
     }
   }
 })();

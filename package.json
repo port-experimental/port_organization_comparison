@@ -8,6 +8,7 @@
     "build": "node src/index.cjs && vite build --force",
     "preview": "node src/index.cjs && vite preview",
     "update-automation-run-urls": "node src/updateAutomationRunUrl.cjs",
+    "update-blueprint-entities": "node src/updateBlueprintEntities.cjs",
     "update-user-notifications": "node src/updateUserNotifications.cjs",
     "validate-pages": "node src/validatePages.cjs"
   },
@@ -15,6 +16,10 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@fortawesome/fontawesome-svg-core": "~7.2.0",
+    "@fortawesome/free-regular-svg-icons": "~7.2.0",
+    "@fortawesome/free-solid-svg-icons": "~7.2.0",
+    "@fortawesome/react-fontawesome": "~3.3.1",
     "axios": "^1.5.0",
     "react": "18.3.1",
     "react-bootstrap": "~2.10.9",
